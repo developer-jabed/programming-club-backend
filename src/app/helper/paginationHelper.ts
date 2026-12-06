@@ -13,7 +13,7 @@ export interface PaginationResult {
   page: number;
   limit: number;
   skip: number;
-  take: number;           // ← Added this
+  take: number;
   sortBy: string;
   sortOrder: "asc" | "desc";
 }
@@ -31,7 +31,7 @@ export interface PaginationMeta {
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
-const MAX_LIMIT = 100;
+const MAX_LIMIT = 100; // default cap for normal endpoints
 const DEFAULT_SORT_BY = "createdAt";
 const DEFAULT_SORT_ORDER = "desc" as const;
 
@@ -39,22 +39,24 @@ const DEFAULT_SORT_ORDER = "desc" as const;
 
 export function calculatePagination(
   query: FastifyRequest["query"] | PaginationQuery = {},
-  fallbackSortBy: string = DEFAULT_SORT_BY
+  fallbackSortBy: string = DEFAULT_SORT_BY,
+  maxLimit: number = MAX_LIMIT // endpoints can raise the cap when needed
 ): PaginationResult {
   const q = query as PaginationQuery;
 
   // Page
   let page = Number(q.page);
   if (!Number.isFinite(page) || page < 1) page = DEFAULT_PAGE;
+  page = Math.floor(page);
 
   // Limit
   let limit = Number(q.limit);
   if (!Number.isFinite(limit) || limit < 1) limit = DEFAULT_LIMIT;
-  if (limit > MAX_LIMIT) limit = MAX_LIMIT;
+  limit = Math.min(Math.floor(limit), maxLimit);
 
   // Skip & Take
   const skip = (page - 1) * limit;
-  const take = limit;                    // ← Added
+  const take = limit;
 
   // Sort by
   const sortBy =
@@ -66,14 +68,7 @@ export function calculatePagination(
   const sortOrder: "asc" | "desc" =
     q.sortOrder?.toLowerCase() === "asc" ? "asc" : DEFAULT_SORT_ORDER;
 
-  return {
-    page,
-    limit,
-    skip,
-    take,           // ← Now available
-    sortBy,
-    sortOrder
-  };
+  return { page, limit, skip, take, sortBy, sortOrder };
 }
 
 export function buildPaginationMeta(

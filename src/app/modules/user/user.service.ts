@@ -81,6 +81,9 @@ const USER_SELECT = {
   lastLoginAt: true,
 } satisfies Prisma.UserSelect;
 
+const USERS_MAX_LIMIT = 2000;
+
+
 // Validates and uploads a profile picture, returns its secure URL
 const uploadProfilePicture = async (file: MultipartFile): Promise<string> => {
   let uploadedFile: UploadedFile;
@@ -220,7 +223,7 @@ const createUser = async (
 
   console.log(
     `[createUser] user=${result.email} emailSent=${mail.sent}` +
-      (mail.error ? ` error=${mail.error}` : "")
+    (mail.error ? ` error=${mail.error}` : "")
   );
 
   const { passwordHash, ...userWithoutPassword } = result;
@@ -234,12 +237,16 @@ const createUser = async (
   };
 };
 
+
 const getAllUsers = async (
   filters: IUserFilterRequest,
   query: PaginationQuery
 ) => {
-  const { page, limit, skip, take, sortBy, sortOrder } =
-    calculatePagination(query);
+  const { page, limit, skip, take, sortBy, sortOrder } = calculatePagination(
+    query,
+    "createdAt",
+    USERS_MAX_LIMIT
+  );
 
   const { searchTerm, ...filterData } = filters as Record<string, any>;
   const andConditions: Prisma.UserWhereInput[] = [];
@@ -290,7 +297,14 @@ const getAllUsers = async (
   ]);
 
   return {
-    meta: buildPaginationMeta(total, { page, limit, skip, take, sortBy: safeSortBy, sortOrder }),
+    meta: buildPaginationMeta(total, {
+      page,
+      limit,
+      skip,
+      take,
+      sortBy: safeSortBy,
+      sortOrder,
+    }),
     data: result,
   };
 };
