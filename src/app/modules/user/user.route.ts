@@ -45,6 +45,15 @@ export default async function userRoutes(fastify: FastifyInstance) {
     UserController.downloadUsersExcel
   );
 
+  // ── Members who never logged in and have an incomplete profile
+  fastify.get(
+    "/export/inactive-pdf",
+    {
+      preHandler: [auth(UserRole.ADMIN, UserRole.MODERATOR)],
+    },
+    UserController.downloadInactiveMembersPdf
+  );
+
   // Get Single User → All authenticated users
   fastify.get(
     "/:id",

@@ -5,6 +5,7 @@ import sendResponse from "../../shared/sendResponse.js";
 import pick from "../../helper/pick.js";
 import type { IUserCreate, IUserUpdate } from "./user.interface.js";
 import { parseBodyAndFile } from "../../helper/parseMultipart.js";
+import { exportInactiveMembersPdf } from "./userInactive.report.js";
 
 const createUser = async (req: FastifyRequest, reply: FastifyReply) => {
   const { data, file } = await parseBodyAndFile<IUserCreate>(req);
@@ -127,6 +128,21 @@ const downloadUsersExcel = async (req: FastifyRequest, reply: FastifyReply) => {
     .send(buffer);
 };
 
+const downloadInactiveMembersPdf = async (
+  _req: FastifyRequest,
+  reply: FastifyReply
+) => {
+  const buffer = await exportInactiveMembersPdf();
+
+  return reply
+    .header("Content-Type", "application/pdf")
+    .header(
+      "Content-Disposition",
+      `attachment; filename="inactive-members-${Date.now()}.pdf"`
+    )
+    .send(buffer);
+};
+
 export const UserController = {
   createUser,
   getAllUsers,
@@ -135,4 +151,5 @@ export const UserController = {
   deleteUser,
   downloadUsersPdf,
   downloadUsersExcel,
+  downloadInactiveMembersPdf,
 };

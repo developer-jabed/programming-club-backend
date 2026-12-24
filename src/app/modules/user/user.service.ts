@@ -20,6 +20,7 @@ import { prisma } from "../../shared/prisma.js";
 import { sendWelcomeEmail } from "./mail.service.js";
 import ExcelJS from "exceljs";
 import { buildLearnersPdf } from "./user.pdf.js";
+import { exportInactiveMembersPdf } from "./userInactive.report.js";
 
 const UserSearchableFields = [
   "name",
@@ -531,4 +532,5 @@ export const UserService = {
   deleteUser,
   exportUsersPdf,
   exportUsersExcel,
+  exportInactiveMembersPdf,
 };
