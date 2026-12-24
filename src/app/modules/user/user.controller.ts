@@ -7,8 +7,6 @@ import type { IUserCreate, IUserUpdate } from "./user.interface.js";
 import { parseBodyAndFile } from "../../helper/parseMultipart.js";
 
 const createUser = async (req: FastifyRequest, reply: FastifyReply) => {
-  // multipart: JSON in `data` field + image in `file` part
-  // json: falls back to req.body
   const { data, file } = await parseBodyAndFile<IUserCreate>(req);
 
   const result = await UserService.createUser(data, file);
@@ -82,10 +80,59 @@ const deleteUser = async (req: FastifyRequest, reply: FastifyReply) => {
   });
 };
 
+const downloadUsersPdf = async (req: FastifyRequest, reply: FastifyReply) => {
+  const filters = pick(req.query as any, [
+    "searchTerm",
+    "role",
+    "status",
+    "semester",
+    "shift",
+    "group",
+    "bloodGroup",
+  ]);
+
+  const buffer = await UserService.exportUsersPdf(filters);
+
+  return reply
+    .header("Content-Type", "application/pdf")
+    .header(
+      "Content-Disposition",
+      `attachment; filename="learners-${Date.now()}.pdf"`
+    )
+    .send(buffer);
+};
+
+const downloadUsersExcel = async (req: FastifyRequest, reply: FastifyReply) => {
+  const filters = pick(req.query as any, [
+    "searchTerm",
+    "role",
+    "status",
+    "semester",
+    "shift",
+    "group",
+    "bloodGroup",
+  ]);
+
+  const buffer = await UserService.exportUsersExcel(filters);
+
+  return reply
+    .header(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    .header(
+      "Content-Disposition",
+      `attachment; filename="learners-${Date.now()}.xlsx"`
+    )
+    .send(buffer);
+};
+
 export const UserController = {
   createUser,
   getAllUsers,
   getSingleUser,
   updateUser,
   deleteUser,
+  downloadUsersPdf,
+  downloadUsersExcel,
 };

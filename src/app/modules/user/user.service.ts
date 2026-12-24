@@ -1,4 +1,4 @@
-import { Prisma, UserRole, UserStatus } from "@prisma/client";
+import { Prisma, UserRole, UserStatus, Shift } from "@prisma/client";
 import type { User } from "@prisma/client";
 import bcrypt from "bcrypt";
 import httpStatus from "http-status";
@@ -18,6 +18,8 @@ import { fileUploader, type UploadedFile } from "../../helper/fileUploader.js";
 import type { MultipartFile } from "@fastify/multipart";
 import { prisma } from "../../shared/prisma.js";
 import { sendWelcomeEmail } from "./mail.service.js";
+import ExcelJS from "exceljs";
+import { buildLearnersPdf } from "./user.pdf.js";
 
 const UserSearchableFields = [
   "name",
@@ -39,6 +41,7 @@ const ALLOWED_FILTER_FIELDS = [
   "registration",
   "bloodGroup",
 ];
+
 const ALLOWED_SORT_FIELDS = [
   "createdAt",
   "updatedAt",
@@ -50,7 +53,13 @@ const ALLOWED_SORT_FIELDS = [
 ];
 
 // Fields a client must never be able to set through the update payload
-const BLOCKED_UPDATE_FIELDS = ["id", "passwordHash", "createdAt", "updatedAt", "lastLoginAt"];
+const BLOCKED_UPDATE_FIELDS = [
+  "id",
+  "passwordHash",
+  "createdAt",
+  "updatedAt",
+  "lastLoginAt",
+];
 
 const ALLOWED_IMAGE_TYPES = [
   "image/jpeg",
@@ -83,13 +92,11 @@ const USER_SELECT = {
 
 const USERS_MAX_LIMIT = 2000;
 
-
 // Validates and uploads a profile picture, returns its secure URL
 const uploadProfilePicture = async (file: MultipartFile): Promise<string> => {
   let uploadedFile: UploadedFile;
 
   try {
-    // Reads the buffer and detects the real MIME type
     uploadedFile = await fileUploader.readFileBuffer(file);
   } catch (error: any) {
     throw new ApiError(
@@ -98,7 +105,6 @@ const uploadProfilePicture = async (file: MultipartFile): Promise<string> => {
     );
   }
 
-  // readFileBuffer also allows PDFs, but a profile picture must be an image
   if (!ALLOWED_IMAGE_TYPES.includes(uploadedFile.mimetype)) {
     throw new ApiError(
       httpStatus.BAD_REQUEST,
@@ -118,7 +124,10 @@ const uploadProfilePicture = async (file: MultipartFile): Promise<string> => {
 };
 
 // Converts one query-string filter into a safe Prisma condition
-const buildFilterCondition = (key: string, value: unknown): Prisma.UserWhereInput => {
+const buildFilterCondition = (
+  key: string,
+  value: unknown
+): Prisma.UserWhereInput => {
   if (key === "semester") {
     const semester = Number(value);
     if (!Number.isInteger(semester)) {
@@ -126,24 +135,32 @@ const buildFilterCondition = (key: string, value: unknown): Prisma.UserWhereInpu
     }
     return { semester };
   }
+
   if (key === "role") {
     if (!Object.values(UserRole).includes(value as UserRole)) {
       throw new ApiError(httpStatus.BAD_REQUEST, "Invalid role filter");
     }
     return { role: value as UserRole };
   }
+
   if (key === "status") {
     if (!Object.values(UserStatus).includes(value as UserStatus)) {
       throw new ApiError(httpStatus.BAD_REQUEST, "Invalid status filter");
     }
     return { status: value as UserStatus };
   }
+
+  // Corrected: only DAY | MORNING (matches Prisma enum)
   if (key === "shift") {
-    if (!["DAY", "EVENING", "NIGHT"].includes(String(value))) {
-      throw new ApiError(httpStatus.BAD_REQUEST, "Invalid shift filter");
+    if (!Object.values(Shift).includes(value as Shift)) {
+      throw new ApiError(
+        httpStatus.BAD_REQUEST,
+        "Invalid shift filter. Allowed values: DAY, MORNING"
+      );
     }
-    return { shift: value as any };
+    return { shift: value as Shift };
   }
+
   return { [key]: { equals: value } } as Prisma.UserWhereInput;
 };
 
@@ -156,7 +173,10 @@ const createUser = async (
   });
 
   if (isExist) {
-    throw new ApiError(httpStatus.CONFLICT, "User already exists with this email");
+    throw new ApiError(
+      httpStatus.CONFLICT,
+      "User already exists with this email"
+    );
   }
 
   if (payload.registration) {
@@ -200,7 +220,6 @@ const createUser = async (
       },
     });
   } catch (error) {
-    // Two requests with the same email/registration at the same time
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002"
@@ -213,30 +232,26 @@ const createUser = async (
     throw error;
   }
 
-  // Welcome email with login details. sendWelcomeEmail never throws, so a mail
-  // problem will not undo the created account. We await it to report the result.
   const mail = await sendWelcomeEmail({
     name: result.name,
     email: result.email,
-    password: payload.password, // plain password from the request, not the hash
+    password: payload.password,
   });
 
   console.log(
     `[createUser] user=${result.email} emailSent=${mail.sent}` +
-    (mail.error ? ` error=${mail.error}` : "")
+      (mail.error ? ` error=${mail.error}` : "")
   );
 
   const { passwordHash, ...userWithoutPassword } = result;
   return {
     ...userWithoutPassword,
     emailSent: mail.sent,
-    // error details only outside production
     ...(process.env.NODE_ENV !== "production" && mail.error
       ? { emailError: mail.error }
       : {}),
   };
 };
-
 
 const getAllUsers = async (
   filters: IUserFilterRequest,
@@ -281,7 +296,9 @@ const getAllUsers = async (
   const whereConditions: Prisma.UserWhereInput =
     andConditions.length > 0 ? { AND: andConditions } : {};
 
-  const safeSortBy = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : "createdAt";
+  const safeSortBy = ALLOWED_SORT_FIELDS.includes(sortBy)
+    ? sortBy
+    : "createdAt";
 
   const [result, total] = await Promise.all([
     prisma.user.findMany({
@@ -333,17 +350,13 @@ const updateUser = async (
     throw new ApiError(httpStatus.NOT_FOUND, "User not found");
   }
 
-  // IUserUpdate has no `email` field, so extend the type locally
   const body: IUserUpdate & { email?: string } = payload;
-
   const dataToUpdate: any = { ...body };
 
-  // Never let the client set internal fields
   for (const field of BLOCKED_UPDATE_FIELDS) {
     delete dataToUpdate[field];
   }
 
-  // Email / registration must stay unique
   if (body.email && body.email !== isExist.email) {
     const emailTaken = await prisma.user.findUnique({
       where: { email: body.email },
@@ -366,13 +379,10 @@ const updateUser = async (
   }
 
   if (file) {
-    // New upload replaces the old picture
     dataToUpdate.profilePicture = await uploadProfilePicture(file);
   } else if ((payload as any).profilePicture === null) {
-    // Explicit removal
     dataToUpdate.profilePicture = null;
   } else {
-    // Keep the existing picture (never trust a client-sent URL)
     delete dataToUpdate.profilePicture;
   }
 
@@ -408,14 +418,109 @@ const deleteUser = async (id: string) => {
     throw new ApiError(httpStatus.NOT_FOUND, "User not found");
   }
 
-  // Soft delete (recommended)
   const result = await prisma.user.update({
     where: { id },
     data: { status: UserStatus.INACTIVE },
-    select: USER_SELECT, // never return passwordHash
+    select: USER_SELECT,
   });
 
   return result;
+};
+
+// ─────────────────────────────────────────────────────────────
+// Export helpers (PDF / Excel)
+// ─────────────────────────────────────────────────────────────
+
+/** Same filter logic as getAllUsers, but returns ALL matching rows (no pagination) */
+const getUsersForExport = async (filters: IUserFilterRequest) => {
+  const { searchTerm, ...filterData } = filters as Record<string, any>;
+  const andConditions: Prisma.UserWhereInput[] = [];
+
+  // Default: only learners (MEMBER). Remove this line if you want all roles.
+  andConditions.push({ role: UserRole.MEMBER });
+
+  if (searchTerm) {
+    andConditions.push({
+      OR: UserSearchableFields.map((field) => ({
+        [field]: { contains: searchTerm, mode: "insensitive" },
+      })),
+    });
+  }
+
+  const filterConditions = Object.entries(filterData)
+    .filter(
+      ([key, value]) =>
+        ALLOWED_FILTER_FIELDS.includes(key) &&
+        value !== undefined &&
+        value !== null &&
+        value !== ""
+    )
+    .map(([key, value]) => buildFilterCondition(key, value));
+
+  if (filterConditions.length > 0) {
+    andConditions.push({ AND: filterConditions });
+  }
+
+  const where: Prisma.UserWhereInput =
+    andConditions.length > 0 ? { AND: andConditions } : {};
+
+  const rows = await prisma.user.findMany({
+    where,
+    select: {
+      name: true,
+      phone: true,
+      roll: true,
+      semester: true,
+      shift: true,
+      group: true,
+    },
+    orderBy: [{ semester: "asc" }, { group: "asc" }, { name: "asc" }],
+  });
+
+  return rows.map((u, idx) => ({
+    serial: idx + 1,
+    name: u.name,
+    phone: u.phone ?? "",
+    roll: u.roll ?? "",
+    semester: u.semester ?? "",
+    shift: u.shift ?? "",
+    group: u.group ?? "",
+  }));
+};
+
+const exportUsersPdf = async (filters: IUserFilterRequest): Promise<Buffer> =>
+  buildLearnersPdf(await getUsersForExport(filters));
+
+const exportUsersExcel = async (
+  filters: IUserFilterRequest
+): Promise<Buffer> => {
+  const learners = await getUsersForExport(filters);
+
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Learners");
+
+  sheet.columns = [
+    { header: "SL", key: "serial", width: 8 },
+    { header: "Name", key: "name", width: 28 },
+    { header: "Phone", key: "phone", width: 16 },
+    { header: "Roll", key: "roll", width: 14 },
+    { header: "Semester", key: "semester", width: 12 },
+    { header: "Shift", key: "shift", width: 12 },
+    { header: "Group", key: "group", width: 12 },
+  ];
+
+  sheet.getRow(1).font = { bold: true };
+  sheet.getRow(1).alignment = { vertical: "middle", horizontal: "center" };
+
+  learners.forEach((l) => sheet.addRow(l));
+
+  // Center columns
+  ["A", "D", "E", "F", "G"].forEach((c) => {
+    sheet.getColumn(c).alignment = { horizontal: "center" };
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buffer);
 };
 
 export const UserService = {
@@ -424,4 +529,6 @@ export const UserService = {
   getSingleUser,
   updateUser,
   deleteUser,
+  exportUsersPdf,
+  exportUsersExcel,
 };

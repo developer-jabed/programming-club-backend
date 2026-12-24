@@ -12,7 +12,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         auth(UserRole.ADMIN, UserRole.MODERATOR),
-        // validateRequest(UserValidation.createUserSchema), // enable if you want
+        // validateRequest(UserValidation.createUserSchema),
       ],
     },
     UserController.createUser
@@ -27,6 +27,24 @@ export default async function userRoutes(fastify: FastifyInstance) {
     UserController.getAllUsers
   );
 
+  // ── Export PDF (must be before /:id)
+  fastify.get(
+    "/export/pdf",
+    {
+      preHandler: [auth(UserRole.ADMIN, UserRole.MODERATOR)],
+    },
+    UserController.downloadUsersPdf
+  );
+
+  // ── Export Excel (must be before /:id)
+  fastify.get(
+    "/export/excel",
+    {
+      preHandler: [auth(UserRole.ADMIN, UserRole.MODERATOR)],
+    },
+    UserController.downloadUsersExcel
+  );
+
   // Get Single User → All authenticated users
   fastify.get(
     "/:id",
@@ -36,7 +54,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
     UserController.getSingleUser
   );
 
-  // Update User → Only Admin & Moderator
+  // Update User → Admin / Moderator / Member
   fastify.patch(
     "/:id",
     {
