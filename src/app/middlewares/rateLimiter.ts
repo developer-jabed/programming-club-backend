@@ -7,7 +7,7 @@ import fastifyRateLimit from "@fastify/rate-limit";
 export async function registerGlobalRateLimit(fastify: FastifyInstance): Promise<void> {
   await fastify.register(fastifyRateLimit, {
     global: true,
-    max: 30000, // 300 requests per 15 minutes per IP
+    max: 3000, // 300 requests per 15 minutes per IP
     timeWindow: 15 * 60 * 1000,
     errorResponseBuilder: () => ({
       success: false,
@@ -39,8 +39,8 @@ export const authLimiter = {
 export const chatLimiter = {
   config: {
     rateLimit: {
-      max: 200,
-      timeWindow: 60 * 1000, // 200 messages / minute
+      max: 100,
+      timeWindow: 60 * 1000, // 100 messages / minute
       errorResponseBuilder: () => ({
         success: false,
         message: "You are sending messages too quickly. Please slow down.",

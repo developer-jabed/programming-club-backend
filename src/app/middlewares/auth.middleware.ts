@@ -17,10 +17,16 @@ const auth = (...roles: string[]) => {
             throw new ApiError(httpStatus.UNAUTHORIZED, 'You are not authorized!');
         }
 
-        const verifiedUser = jwtHelpers.verifyToken(
-            token,
-            config.jwt.access_secret as Secret
-        );
+        let verifiedUser;
+        try {
+            verifiedUser = jwtHelpers.verifyToken(
+                token,
+                config.jwt.access_secret as Secret
+            );
+        } catch {
+            // an expired or invalid token is a 401, not a server error
+            throw new ApiError(httpStatus.UNAUTHORIZED, 'Invalid or expired token');
+        }
 
         request.user = verifiedUser;
 
