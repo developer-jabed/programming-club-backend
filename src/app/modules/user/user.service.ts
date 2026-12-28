@@ -62,6 +62,16 @@ const BLOCKED_UPDATE_FIELDS = [
   "lastLoginAt",
 ];
 
+// Users with these statuses are never returned by list, get or export
+const HIDDEN_STATUSES: UserStatus[] = [
+  UserStatus.INACTIVE,
+  UserStatus.SUSPENDED,
+];
+
+const VISIBLE_USER_WHERE = {
+  status: { notIn: HIDDEN_STATUSES },
+} satisfies Prisma.UserWhereInput;
+
 const ALLOWED_IMAGE_TYPES = [
   "image/jpeg",
   "image/png",
@@ -254,18 +264,12 @@ const createUser = async (
   };
 };
 
-const getAllUsers = async (
-  filters: IUserFilterRequest,
-  query: PaginationQuery
-) => {
-  const { page, limit, skip, take, sortBy, sortOrder } = calculatePagination(
-    query,
-    "createdAt",
-    USERS_MAX_LIMIT
-  );
-
+// Shared by list and export: visibility rule + search + exact filters
+const buildUserWhere = (
+  filters: IUserFilterRequest
+): Prisma.UserWhereInput => {
   const { searchTerm, ...filterData } = filters as Record<string, any>;
-  const andConditions: Prisma.UserWhereInput[] = [];
+  const andConditions: Prisma.UserWhereInput[] = [VISIBLE_USER_WHERE];
 
   // Search
   if (searchTerm) {
@@ -290,12 +294,22 @@ const getAllUsers = async (
     )
     .map(([key, value]) => buildFilterCondition(key, value));
 
-  if (filterConditions.length > 0) {
-    andConditions.push({ AND: filterConditions });
-  }
+  andConditions.push(...filterConditions);
 
-  const whereConditions: Prisma.UserWhereInput =
-    andConditions.length > 0 ? { AND: andConditions } : {};
+  return { AND: andConditions };
+};
+
+const getAllUsers = async (
+  filters: IUserFilterRequest,
+  query: PaginationQuery
+) => {
+  const { page, limit, skip, take, sortBy, sortOrder } = calculatePagination(
+    query,
+    "createdAt",
+    USERS_MAX_LIMIT
+  );
+
+  const whereConditions = buildUserWhere(filters);
 
   const safeSortBy = ALLOWED_SORT_FIELDS.includes(sortBy)
     ? sortBy
@@ -328,8 +342,8 @@ const getAllUsers = async (
 };
 
 const getSingleUser = async (id: string) => {
-  const result = await prisma.user.findUnique({
-    where: { id },
+  const result = await prisma.user.findFirst({
+    where: { id, ...VISIBLE_USER_WHERE },
     select: USER_SELECT,
   });
 
@@ -434,39 +448,9 @@ const deleteUser = async (id: string) => {
 
 /** Same filter logic as getAllUsers, but returns ALL matching rows (no pagination) */
 const getUsersForExport = async (filters: IUserFilterRequest) => {
-  const { searchTerm, ...filterData } = filters as Record<string, any>;
-  const andConditions: Prisma.UserWhereInput[] = [];
-
-  // Default: only learners (MEMBER). Remove this line if you want all roles.
-  andConditions.push({ role: UserRole.MEMBER });
-
-  if (searchTerm) {
-    andConditions.push({
-      OR: UserSearchableFields.map((field) => ({
-        [field]: { contains: searchTerm, mode: "insensitive" },
-      })),
-    });
-  }
-
-  const filterConditions = Object.entries(filterData)
-    .filter(
-      ([key, value]) =>
-        ALLOWED_FILTER_FIELDS.includes(key) &&
-        value !== undefined &&
-        value !== null &&
-        value !== ""
-    )
-    .map(([key, value]) => buildFilterCondition(key, value));
-
-  if (filterConditions.length > 0) {
-    andConditions.push({ AND: filterConditions });
-  }
-
-  const where: Prisma.UserWhereInput =
-    andConditions.length > 0 ? { AND: andConditions } : {};
-
   const rows = await prisma.user.findMany({
-    where,
+    // Default: only learners (MEMBER). Remove the role line if you want all roles.
+    where: { AND: [{ role: UserRole.MEMBER }, buildUserWhere(filters)] },
     select: {
       name: true,
       phone: true,

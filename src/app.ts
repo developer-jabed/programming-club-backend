@@ -18,6 +18,8 @@ import notFound from "./app/middlewares/notFound.js";
 import registerRoutes from "./app/routes/index.js";
 import { registerGlobalRateLimit } from "./app/middlewares/rateLimiter.js";
 
+const KEEP_ALIVE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+
 const buildApp = async () => {
   const app = fastify({
     logger: config.isDev
@@ -126,13 +128,37 @@ const buildApp = async () => {
   // ── Queue (BullMQ) ─────────────────────────────────────────
   await app.register(queuePlugin);
 
-  app.addHook("onReady", () => {
+  // ── Keep-alive (self ping) ─────────────────────────────────
+  let keepAliveTimer: NodeJS.Timeout | undefined;
+
+  app.addHook("onReady", async () => {
     app.log.info("✅ Server is ready and accepting connections");
+
+    // Must be the public URL: localhost does not count as inbound traffic
+    const baseUrl = process.env.RENDER_EXTERNAL_URL || config.app_url;
+    if (!config.isProd || !baseUrl) return;
+
+    const healthUrl = `${baseUrl.replace(/\/+$/, "")}/health`;
+
+    keepAliveTimer = setInterval(async () => {
+      try {
+        const res = await fetch(healthUrl, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        await res.arrayBuffer(); // release the connection
+
+        if (!res.ok) {
+          app.log.warn(`Keep-alive ping returned ${res.status}`);
+        }
+      } catch (error) {
+        app.log.warn({ err: error }, "Keep-alive ping failed");
+      }
+    }, KEEP_ALIVE_INTERVAL_MS);
   });
 
-  app.addHook("onClose", (_instance, done) => {
+  app.addHook("onClose", async () => {
+    if (keepAliveTimer) clearInterval(keepAliveTimer);
     app.log.info("🛑 Server is shutting down...");
-    done();
   });
 
   // ── Health check ───────────────────────────────────────────

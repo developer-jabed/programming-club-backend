@@ -8,13 +8,20 @@ import { seedAdmin } from "./app/helper/seedAdmin.js";
 import { registerChatGateway } from "./app/modules/chat/chat.gateway.js";
 import config from "./app/config/index.js";
 
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 const start = async (): Promise<void> => {
   const app = await buildApp();
+
+  // Match the HTTP CORS rule in app.ts: "*" means any origin
+  const socketOrigin = config.allowed_origins.includes("*")
+    ? true
+    : config.allowed_origins;
 
   // Attach Socket.IO directly to Fastify's underlying HTTP server
   const io = new Server(app.server, {
     cors: {
-      origin: config.allowed_origins.length ? config.allowed_origins : false,
+      origin: socketOrigin,
       credentials: true,
       methods: ["GET", "POST"],
     },
@@ -26,11 +33,27 @@ const start = async (): Promise<void> => {
   // Make io available inside Fastify
   app.decorate("io", io);
 
+  // Drop socket clients first, so app.close() can close the HTTP server
+  app.addHook("preClose", (done) => {
+    io.local.disconnectSockets(true);
+    done();
+  });
+
+  let isShuttingDown = false;
+
   const shutdown = async (signal: string): Promise<void> => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
     app.log.info(`⚠️ Received ${signal}. Shutting down gracefully...`);
 
+    // Force exit if something hangs
+    setTimeout(() => {
+      app.log.error("Shutdown timed out, forcing exit");
+      process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS).unref();
+
     try {
-      io.close();
       await app.close();
       app.log.info("✅ Fastify + Socket.io closed");
 
@@ -66,7 +89,6 @@ const start = async (): Promise<void> => {
     await seedAdmin();
     app.log.info("✅ Admin seeding completed");
 
-
     try {
       await verifyCloudinary();
       app.log.info("✅ Cloudinary connected");
@@ -75,12 +97,10 @@ const start = async (): Promise<void> => {
     }
 
     // Start the server (Fastify owns the listen)
-    await app.listen({
-      port: config.port,
-      host: config.host || "0.0.0.0",
-    });
+    const host = config.host || "0.0.0.0";
+    await app.listen({ port: config.port, host });
 
-    app.log.info(`🚀 Server running at http://${config.host || "0.0.0.0"}:${config.port}`);
+    app.log.info(`🚀 Server running at http://${host}:${config.port}`);
     app.log.info(`📚 Swagger docs   → http://localhost:${config.port}/docs`);
     app.log.info(`🔌 Socket.io ready (JWT auth required)`);
     app.log.info(`🌍 Environment: ${config.node_env}`);
