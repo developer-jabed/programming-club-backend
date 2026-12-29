@@ -20,7 +20,6 @@ import { prisma } from "../../shared/prisma.js";
 import { sendWelcomeEmail } from "./mail.service.js";
 import ExcelJS from "exceljs";
 import { buildLearnersPdf } from "./user.pdf.js";
-import { exportInactiveMembersPdf } from "./userInactive.report.js";
 
 const UserSearchableFields = [
   "name",
@@ -446,31 +445,75 @@ const deleteUser = async (id: string) => {
 // Export helpers (PDF / Excel)
 // ─────────────────────────────────────────────────────────────
 
-/** Same filter logic as getAllUsers, but returns ALL matching rows (no pagination) */
-const getUsersForExport = async (filters: IUserFilterRequest) => {
-  const rows = await prisma.user.findMany({
-    // Default: only learners (MEMBER). Remove the role line if you want all roles.
-    where: { AND: [{ role: UserRole.MEMBER }, buildUserWhere(filters)] },
-    select: {
-      name: true,
-      phone: true,
-      roll: true,
-      semester: true,
-      shift: true,
-      group: true,
-    },
-    orderBy: [{ semester: "asc" }, { group: "asc" }, { name: "asc" }],
-  });
+const EXPORT_SELECT = {
+  name: true,
+  phone: true,
+  roll: true,
+  semester: true,
+  shift: true,
+  group: true,
+} satisfies Prisma.UserSelect;
 
-  return rows.map((u, idx) => ({
+const EXPORT_ORDER: Prisma.UserOrderByWithRelationInput[] = [
+  { semester: "asc" },
+  { group: "asc" },
+  { name: "asc" },
+];
+
+type ExportUser = Prisma.UserGetPayload<{ select: typeof EXPORT_SELECT }>;
+
+const toExportRows = (users: ExportUser[]) =>
+  users.map((u, idx) => ({
     serial: idx + 1,
     name: u.name,
     phone: u.phone ?? "",
-    roll: u.roll ?? "",
+    roll: u.roll?.trim() ?? "",
     semester: u.semester ?? "",
     shift: u.shift ?? "",
     group: u.group ?? "",
   }));
+
+/** Same filter logic as getAllUsers, but returns ALL matching rows (no pagination) */
+const getUsersForExport = async (filters: IUserFilterRequest) => {
+  const users = await prisma.user.findMany({
+    // Default: only learners (MEMBER). Remove the role line if you want all roles.
+    where: { AND: [{ role: UserRole.MEMBER }, buildUserWhere(filters)] },
+    select: EXPORT_SELECT,
+    orderBy: EXPORT_ORDER,
+  });
+
+  return toExportRows(users);
+};
+
+// Ignore surrounding spaces and letter case when comparing rolls
+const rollKey = (roll: string | null) => (roll ?? "").trim().toLowerCase();
+
+/** Members with a missing roll first, then duplicate rolls. No login check. */
+const exportInactiveMembersPdf = async (
+  ..._args: unknown[]
+): Promise<Buffer> => {
+  const users = await prisma.user.findMany({
+    where: { role: UserRole.MEMBER, ...VISIBLE_USER_WHERE },
+    select: EXPORT_SELECT,
+    orderBy: EXPORT_ORDER,
+  });
+
+  const counts = new Map<string, number>();
+  for (const u of users) {
+    const key = rollKey(u.roll);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const missing = users.filter((u) => !rollKey(u.roll));
+  const duplicates = users
+    .filter((u) => (counts.get(rollKey(u.roll)) ?? 0) > 1)
+    .sort((a, b) =>
+      rollKey(a.roll).localeCompare(rollKey(b.roll), undefined, {
+        numeric: true,
+      })
+    );
+
+  return buildLearnersPdf(toExportRows([...missing, ...duplicates]));
 };
 
 const exportUsersPdf = async (filters: IUserFilterRequest): Promise<Buffer> =>
