@@ -20,6 +20,7 @@ import { prisma } from "../../shared/prisma.js";
 import { sendWelcomeEmail } from "./mail.service.js";
 import ExcelJS from "exceljs";
 import { buildLearnersPdf } from "./user.pdf.js";
+import { exportInactiveMembersPdf } from "./userInactive.report.js";
 
 const UserSearchableFields = [
   "name",
@@ -483,37 +484,6 @@ const getUsersForExport = async (filters: IUserFilterRequest) => {
   });
 
   return toExportRows(users);
-};
-
-// Ignore surrounding spaces and letter case when comparing rolls
-const rollKey = (roll: string | null) => (roll ?? "").trim().toLowerCase();
-
-/** Members with a missing roll first, then duplicate rolls. No login check. */
-const exportInactiveMembersPdf = async (
-  ..._args: unknown[]
-): Promise<Buffer> => {
-  const users = await prisma.user.findMany({
-    where: { role: UserRole.MEMBER, ...VISIBLE_USER_WHERE },
-    select: EXPORT_SELECT,
-    orderBy: EXPORT_ORDER,
-  });
-
-  const counts = new Map<string, number>();
-  for (const u of users) {
-    const key = rollKey(u.roll);
-    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-
-  const missing = users.filter((u) => !rollKey(u.roll));
-  const duplicates = users
-    .filter((u) => (counts.get(rollKey(u.roll)) ?? 0) > 1)
-    .sort((a, b) =>
-      rollKey(a.roll).localeCompare(rollKey(b.roll), undefined, {
-        numeric: true,
-      })
-    );
-
-  return buildLearnersPdf(toExportRows([...missing, ...duplicates]));
 };
 
 const exportUsersPdf = async (filters: IUserFilterRequest): Promise<Buffer> =>

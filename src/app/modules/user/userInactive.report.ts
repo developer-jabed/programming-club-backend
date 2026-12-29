@@ -1,6 +1,6 @@
 import path from "node:path";
 import PDFDocument from "pdfkit";
-import { UserRole } from "@prisma/client";
+import { UserRole, UserStatus } from "@prisma/client";
 import { prisma } from "../../shared/prisma.js";
 
 // Hind Siliguri supports both Bangla and English
@@ -8,27 +8,16 @@ const FONT_DIR = path.join(process.cwd(), "assets", "fonts");
 const REGULAR = path.join(FONT_DIR, "HindSiliguri-Regular.ttf");
 const BOLD = path.join(FONT_DIR, "HindSiliguri-Bold.ttf");
 
-const PROFILE_FIELDS = [
-  ["profilePicture", "Photo"],
-  ["phone", "Phone"],
-  ["roll", "Roll"],
-  ["semester", "Semester"],
-  ["shift", "Shift"],
-  ["group", "Group"],
-  ["registration", "Registration"],
-  ["bloodGroup", "Blood group"],
-  ["presentAddress", "Address"],
-] as const;
-
-type InactiveRow = {
+type ReportRow = {
   serial: string;
   name: string;
   email: string;
-  blank: string;
+  roll: string;
+  problem: string;
 };
 
 type Column = {
-  key: keyof InactiveRow;
+  key: keyof ReportRow;
   title: string;
   x: number;
   w: number;
@@ -37,9 +26,10 @@ type Column = {
 // A4 landscape: 842 x 595
 const COLUMNS: Column[] = [
   { key: "serial", title: "SL", x: 40, w: 28 },
-  { key: "name", title: "Name", x: 74, w: 180 },
-  { key: "email", title: "Email", x: 260, w: 220 },
-  { key: "blank", title: "Not Filled", x: 486, w: 316 },
+  { key: "name", title: "Name", x: 74, w: 220 },
+  { key: "email", title: "Email", x: 300, w: 260 },
+  { key: "roll", title: "Roll", x: 566, w: 110 },
+  { key: "problem", title: "Problem", x: 682, w: 120 },
 ];
 
 const LEFT = 40;
@@ -49,46 +39,53 @@ const PAGE_TOP = 40;
 const PAGE_BOTTOM = 545;
 const FOOTER_Y = 565;
 
-const isBlank = (v: unknown) =>
-  v === null || v === undefined || (typeof v === "string" && v.trim() === "");
-
 // NFKC turns "fancy" letters (𝐌𝐝) into normal ones (Md)
 const clean = (v: unknown) =>
-  String(v).normalize("NFKC").replace(/\s+/g, " ").trim();
+  String(v ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
 
-/** MEMBERS only, never logged in, at least one profile field blank */
-const getInactiveMembers = async (): Promise<InactiveRow[]> => {
+/** MEMBERS with a missing roll first, then duplicate rolls. No login check. */
+const getRollProblemMembers = async (): Promise<ReportRow[]> => {
   const users = await prisma.user.findMany({
-    where: { role: UserRole.MEMBER, lastLoginAt: null },
-    select: {
-      name: true,
-      email: true,
-      profilePicture: true,
-      phone: true,
-      roll: true,
-      semester: true,
-      shift: true,
-      group: true,
-      registration: true,
-      bloodGroup: true,
-      presentAddress: true,
+    where: {
+      role: UserRole.MEMBER,
+      status: { notIn: [UserStatus.INACTIVE, UserStatus.SUSPENDED] },
     },
+    select: { name: true, email: true, roll: true },
     orderBy: [{ semester: "asc" }, { group: "asc" }, { name: "asc" }],
   });
 
-  return users
-    .filter((u) => PROFILE_FIELDS.some(([key]) => isBlank(u[key])))
-    .map((u, idx) => ({
-      serial: String(idx + 1),
-      name: clean(u.name),
-      email: clean(u.email),
-      blank: PROFILE_FIELDS.filter(([key]) => isBlank(u[key]))
-        .map(([, label]) => label)
-        .join(", "),
-    }));
+  const members = users.map((u) => ({
+    name: clean(u.name),
+    email: clean(u.email),
+    roll: clean(u.roll),
+  }));
+
+  const counts = new Map<string, number>();
+  for (const m of members) {
+    const key = m.roll.toLowerCase();
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const missing = members
+    .filter((m) => !m.roll)
+    .map((m) => ({ ...m, problem: "Roll not filled" }));
+
+  const duplicates = members
+    .filter((m) => (counts.get(m.roll.toLowerCase()) ?? 0) > 1)
+    .sort((a, b) =>
+      a.roll.toLowerCase().localeCompare(b.roll.toLowerCase(), undefined, {
+        numeric: true,
+      })
+    )
+    .map((m) => ({ ...m, problem: "Duplicate roll" }));
+
+  return [...missing, ...duplicates].map((m, idx) => ({
+    ...m,
+    serial: String(idx + 1),
+  }));
 };
 
-const buildInactiveMembersPdf = (rows: InactiveRow[]): Promise<Buffer> =>
+const buildRollPdf = (rows: ReportRow[]): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       margin: 40,
@@ -120,7 +117,7 @@ const buildInactiveMembersPdf = (rows: InactiveRow[]): Promise<Buffer> =>
       };
 
       doc.font("bold").fontSize(16).fillColor("#000");
-      doc.text("Members: Never Logged In, Profile Incomplete", LEFT, PAGE_TOP, {
+      doc.text("Members: Missing or Duplicate Roll", LEFT, PAGE_TOP, {
         align: "center",
         width: WIDTH,
       });
@@ -181,4 +178,4 @@ const buildInactiveMembersPdf = (rows: InactiveRow[]): Promise<Buffer> =>
   });
 
 export const exportInactiveMembersPdf = async (): Promise<Buffer> =>
-  buildInactiveMembersPdf(await getInactiveMembers());
+  buildRollPdf(await getRollProblemMembers());
